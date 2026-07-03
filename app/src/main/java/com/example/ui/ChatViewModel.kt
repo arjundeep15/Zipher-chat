@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.security.EncryptionService
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -16,6 +17,15 @@ class ChatViewModel(
     val chat = _chat.asStateFlow()
 
     val messages: StateFlow<List<MessageEntity>> = appDatabase.messageDao().getMessagesForChat(chatId)
+        .map { list ->
+            list.map { msg ->
+                if (msg.type != "system") {
+                    msg.copy(text = EncryptionService.decrypt(msg.text))
+                } else {
+                    msg
+                }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _isDisappearingEnabled = MutableStateFlow(false)
@@ -31,11 +41,12 @@ class ChatViewModel(
 
     fun sendMessage(text: String, type: String = "text") {
         viewModelScope.launch {
+            val encryptedText = EncryptionService.encrypt(text)
             val msg = MessageEntity(
                 id = UUID.randomUUID().toString(),
                 chatId = chatId,
                 senderId = "me",
-                text = text,
+                text = encryptedText,
                 type = type,
                 timestamp = System.currentTimeMillis(),
                 isOutgoing = true,
@@ -62,12 +73,28 @@ class ChatViewModel(
     
     private fun simulateReply(original: String) {
         viewModelScope.launch {
-            kotlinx.coroutines.delay(1000)
+            kotlinx.coroutines.delay(500)
+            
+            // Mark all my sent messages as delivered
+            val myMessages = appDatabase.messageDao().getMessagesForChatSync(chatId).filter { it.isOutgoing && it.status == "sent" }
+            myMessages.forEach { 
+                appDatabase.messageDao().updateMessage(it.copy(status = "delivered")) 
+            }
+            
+            kotlinx.coroutines.delay(500)
+
+            // Mark all my sent messages as read
+            val deliveredMessages = appDatabase.messageDao().getMessagesForChatSync(chatId).filter { it.isOutgoing && it.status == "delivered" }
+            deliveredMessages.forEach { 
+                appDatabase.messageDao().updateMessage(it.copy(status = "read")) 
+            }
+            
+            val replyText = EncryptionService.encrypt("E2EE Reply to: $original")
             val msg = MessageEntity(
                 id = UUID.randomUUID().toString(),
                 chatId = chatId,
                 senderId = "them",
-                text = "E2EE Reply to: $original",
+                text = replyText,
                 type = "text",
                 timestamp = System.currentTimeMillis(),
                 isOutgoing = false,
